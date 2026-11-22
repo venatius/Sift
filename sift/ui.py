@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QThread
+from PySide6.QtCore import Qt, QThread
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QPlainTextEdit,
     QPushButton,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -31,7 +32,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Sift")
-        self.resize(700, 500)
+        self.resize(760, 500)
 
         self.folder = None
         self.thread = None
@@ -41,18 +42,35 @@ class MainWindow(QMainWindow):
         self.paused = False
 
         self.folder_label = QLabel("No folder selected")
-        self.choose_btn = QPushButton("Choose Folder")
-        self.start_btn = QPushButton("Start Scan")
+        self.choose_btn = QPushButton("Choose &folder…")
+        self.start_btn = QPushButton("&Scan folder")
         self.pause_btn = QPushButton("Pause")
         self.cancel_btn = QPushButton("Cancel")
         self.duplicates_btn = QPushButton("Find Exact Duplicates (All Folders)")
-        self.browse_btn = QPushButton("Review Library")
+        self.browse_btn = QPushButton("&Review library")
         self.status_label = QLabel("Ready")
         self.count_label = QLabel("Files found: 0")
         self.saved_label = QLabel("")
         self.report = QPlainTextEdit()
         self.report.setReadOnly(True)
+        self.report.setAccessibleName("Scan report")
+        self.report.hide()
+        self.report_toggle = QToolButton()
+        self.report_toggle.setText("Show scan report")
+        self.report_toggle.setCheckable(True)
+        self.report_toggle.setEnabled(False)
+        self.report_toggle.toggled.connect(self.toggle_report)
         self.force_rehash_check = QCheckBox("Verify all file contents (slower)")
+        self.folder_label.setWordWrap(True)
+        self.folder_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.status_label.setWordWrap(True)
+
+        title = QLabel("SIFT")
+        font = title.font()
+        font.setPointSize(font.pointSize() + 12)
+        font.setBold(True)
+        title.setFont(font)
+        subtitle = QLabel("Browse photos and videos on this PC")
 
         buttons = QHBoxLayout()
         for b in (
@@ -65,19 +83,25 @@ class MainWindow(QMainWindow):
             buttons.addWidget(b)
 
         layout = QVBoxLayout()
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(10)
         for w in (
+            title,
+            subtitle,
             self.folder_label,
             buttons,
             self.force_rehash_check,
             self.status_label,
             self.count_label,
             self.saved_label,
+            self.report_toggle,
             self.report,
         ):
             if isinstance(w, QHBoxLayout):
                 layout.addLayout(w)
             else:
                 layout.addWidget(w)
+        layout.addStretch()
         central = QWidget()
         central.setLayout(layout)
         self.setCentralWidget(central)
@@ -121,7 +145,11 @@ class MainWindow(QMainWindow):
         conn = database.connect(DB_PATH)
         n = database.count_files(conn)
         conn.close()
-        self.saved_label.setText(f"Saved file records in database: {n}")
+        self.saved_label.setText(f"{n:,} saved files")
+
+    def toggle_report(self, visible):
+        self.report.setVisible(visible)
+        self.report_toggle.setText("Hide scan report" if visible else "Show scan report")
 
     def set_scanning(self, scanning):
         self.paused = False
@@ -156,6 +184,8 @@ class MainWindow(QMainWindow):
 
     def start_scan(self):
         self.report.clear()
+        self.report_toggle.setChecked(False)
+        self.report_toggle.setEnabled(False)
         self.count_label.setText("Files found: 0")
         self.status_label.setText("Scanning...")
 
@@ -200,6 +230,8 @@ class MainWindow(QMainWindow):
         self.duplicate_worker.start()
 
     def on_duplicate_groups(self, groups, empty_file_count):
+        self.report_toggle.setEnabled(True)
+        self.report_toggle.setChecked(True)
         summary = (
             f"{empty_file_count} empty files (not listed as duplicates).\n"
             "Results cover all saved library folders; paths may come from different roots.\n"
@@ -226,6 +258,8 @@ class MainWindow(QMainWindow):
         self.status_label.setText("Exact duplicate results ready (read-only).")
 
     def on_duplicate_query_failed(self, message):
+        self.report_toggle.setEnabled(True)
+        self.report_toggle.setChecked(True)
         self.report.setPlainText(f"Could not load exact duplicate results:\n{message}")
         self.status_label.setText("Could not find exact duplicates")
 
@@ -280,6 +314,8 @@ class MainWindow(QMainWindow):
             for path, message in s["errors"]:
                 lines.append(f"  {path}\n      {message}")
         self.report.setPlainText("\n".join(lines))
+        self.report_toggle.setEnabled(True)
+        self.report_toggle.setChecked(s.get("status") == "failed" or bool(s["errors"]))
         self.refresh_saved_count()
         if s.get("status") == "completed" and self.isVisible():
             self.browse_library()

@@ -9,10 +9,12 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QSplitter,
     QStackedWidget,
     QTabBar,
     QTreeWidget,
@@ -38,13 +40,19 @@ class ImageBrowser(QDialog):
         self._has_more = False
         self._filters = None
         self._pending_page = None
-        self.setWindowTitle("Sift — Review")
-        self.resize(1000, 700)
+        self.setWindowTitle("Sift — Library")
+        self.resize(1100, 720)
         self.setModal(True)
 
         self.root_filter = QComboBox()
+        self.root_filter.setAccessibleName("Library folder")
+        self.root_filter.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.root_filter.setMinimumContentsLength(15)
         self.root_filter.addItem("All saved folders", None)
         self.status_filter = QComboBox()
+        self.status_filter.setAccessibleName("Preview status")
         for label, value in (
             ("All files", "all"),
             ("Previews ready", "ready"),
@@ -54,84 +62,137 @@ class ImageBrowser(QDialog):
         ):
             self.status_filter.addItem(label, value)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Filter saved paths (literal text)")
-        self.apply_btn = QPushButton("Apply filters")
+        self.search.setAccessibleName("Search saved paths")
+        self.search.setPlaceholderText("Search saved paths")
+        self.search.setClearButtonEnabled(True)
+        self.apply_btn = QPushButton("Apply")
         self.category_filter = QComboBox()
         self.category_filter.setAccessibleName("Image category")
         self.category_filter.addItem("All categories", "all")
         for category in ("Screenshots", "Documents", "Everyday photos", "Possible clutter"):
             self.category_filter.addItem(category, category)
+        self.kind_filter = QComboBox()
+        self.kind_filter.setAccessibleName("Media type")
+        for label, value in (
+            ("All media", "all"),
+            ("Images", "image"),
+            ("Videos", "video"),
+            ("Audio", "audio"),
+            ("Other files", "other"),
+        ):
+            self.kind_filter.addItem(label, value)
         self.recognize_btn = QPushButton("Categorize locally")
-        self.prepare_btn = QPushButton("Prepare JPEG/PNG previews")
-        self.similar_btn = QPushButton("Find possible visual matches for selected image")
-        self.force_check = QCheckBox("Rebuild saved previews")
-        self.cancel_btn = QPushButton("Cancel current job")
-        self.previous_btn = QPushButton("Previous page")
-        self.next_btn = QPushButton("Next page")
+        self.recognize_btn.setToolTip("Categorize saved image previews in the selected folder")
+        self.prepare_btn = QPushButton("Prepare previews")
+        self.prepare_btn.setToolTip("Build JPEG and PNG previews from the selected folder")
+        self.similar_btn = QPushButton("Find similar images")
+        self.force_check = QCheckBox("Rebuild previews")
+        self.cancel_btn = QPushButton("Cancel job")
+        self.previous_btn = QPushButton("Previous")
+        self.next_btn = QPushButton("Next")
         self.close_btn = QPushButton("Close")
         self.status_label = QLabel("Loading saved library...")
-        self.notice = QLabel(
-            "Saved records from your library; missing files may remain listed. "
-            "Rescan, then prepare previews to refresh. Originals are never changed."
-        )
-        self.notice.setWordWrap(True)
+        self.status_label.setWordWrap(True)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(
             ["File", "Preview status", "Saved path", "Library root", "Category"]
         )
-        self.tree.setIconSize(QSize(96, 96))
-        self.tree.setColumnWidth(0, 220)
-        self.tree.setColumnWidth(1, 170)
-        self.tree.setColumnWidth(2, 350)
+        self.tree.setAccessibleName("Saved library files")
+        self.tree.setRootIsDecorated(False)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setIconSize(QSize(56, 56))
+        self.tree.hideColumn(2)
+        self.tree.hideColumn(3)
+        self.tree.header().setStretchLastSection(False)
+        self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.tree.setColumnWidth(4, 132)
+        self.preview = QLabel("Select a file to preview")
+        self.preview.setAccessibleName("Selected file preview")
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setMinimumHeight(144)
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
-        self.details.setMaximumHeight(140)
+        self.details.setAccessibleName("Selected file details and job messages")
         self.matches = QTreeWidget()
         self.matches.setHeaderLabels(["Hash distance / 64", "Possible match", "Library root"])
         self.matches.setIconSize(QSize(64, 64))
-        self.matches.setColumnWidth(0, 170)
-        self.matches.setColumnWidth(1, 540)
+        self.matches.setAccessibleName("Possible visual matches")
+        self.matches.setRootIsDecorated(False)
+        self.matches.header().setStretchLastSection(False)
+        self.matches.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.matches.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.matches.hideColumn(2)
+        self.matches.hide()
         filters = QHBoxLayout()
         for control in (
             self.root_filter,
+            self.kind_filter,
             self.status_filter,
             self.category_filter,
-            self.search,
-            self.apply_btn,
         ):
             filters.addWidget(control)
+        filters.addStretch()
         actions = QHBoxLayout()
         for control in (self.prepare_btn, self.recognize_btn, self.force_check):
             actions.addWidget(control)
+        actions.addStretch()
         pages = QHBoxLayout()
-        for control in (self.previous_btn, self.next_btn, self.cancel_btn, self.close_btn):
-            pages.addWidget(control)
+        pages.addWidget(self.previous_btn)
+        pages.addWidget(self.next_btn)
+        pages.addStretch()
+        pages.addWidget(self.cancel_btn)
+        pages.addWidget(self.close_btn)
         self.tabs = QTabBar()
         for name in ("Browse", "Duplicates", "Screenshots && Clutter"):
             self.tabs.addTab(name)
         self.stack = QStackedWidget()
         browse_panel = QWidget()
         browse_layout = QVBoxLayout(browse_panel)
+        browse_layout.setContentsMargins(0, 0, 0, 0)
+        search_row = QHBoxLayout()
+        search_row.addWidget(self.search, 1)
+        search_row.addWidget(self.apply_btn)
+        browse_layout.addLayout(search_row)
         browse_layout.addLayout(filters)
         browse_layout.addLayout(actions)
-        browse_layout.addWidget(self.tree)
-        browse_layout.addWidget(self.similar_btn)
-        browse_layout.addWidget(self.matches)
-        browse_layout.addWidget(self.details)
+        inspector = QWidget()
+        inspector_layout = QVBoxLayout(inspector)
+        inspector_layout.setContentsMargins(8, 0, 0, 0)
+        inspector_layout.addWidget(self.preview)
+        inspector_layout.addWidget(self.similar_btn)
+        inspector_layout.addWidget(self.details, 1)
+        inspector_layout.addWidget(self.matches, 2)
+        panes = QSplitter()
+        panes.setChildrenCollapsible(False)
+        panes.addWidget(self.tree)
+        panes.addWidget(inspector)
+        panes.setSizes([680, 360])
+        panes.setStretchFactor(0, 2)
+        panes.setStretchFactor(1, 1)
+        browse_layout.addWidget(panes, 1)
         self.duplicate_report = QPlainTextEdit()
         self.duplicate_report.setReadOnly(True)
         self.duplicate_report.setAccessibleName("Exact duplicate results")
         self.stack.addWidget(browse_panel)
         self.stack.addWidget(self.duplicate_report)
         layout = QVBoxLayout(self)
-        layout.addWidget(self.notice)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(8)
+        title = QLabel("Library review")
+        font = title.font()
+        font.setPointSize(font.pointSize() + 5)
+        font.setBold(True)
+        title.setFont(font)
+        layout.addWidget(title)
         layout.addWidget(self.tabs)
+        layout.addWidget(self.stack, 1)
         layout.addWidget(self.status_label)
-        layout.addWidget(self.stack)
         layout.addLayout(pages)
         self.tabs.currentChanged.connect(self.switch_tab)
         self.recognize_btn.clicked.connect(self.recognize_images)
         self.category_filter.currentIndexChanged.connect(self.on_filter_edited)
+        self.kind_filter.currentIndexChanged.connect(self.on_filter_edited)
         self.apply_btn.clicked.connect(self.load_first_page)
         self.search.returnPressed.connect(self.load_first_page)
         self.prepare_btn.clicked.connect(self.prepare_images)
@@ -150,6 +211,7 @@ class ImageBrowser(QDialog):
             "root_id": self.root_filter.currentData(),
             "text": self.search.text(),
             "status": self.status_filter.currentData(),
+            "kind": self.kind_filter.currentData(),
             "category": (
                 "review" if self.tabs.currentIndex() == 2 else self.category_filter.currentData()
             ),
@@ -183,6 +245,7 @@ class ImageBrowser(QDialog):
             self.tabs,
             self.recognize_btn,
             self.category_filter,
+            self.kind_filter,
         ):
             control.setEnabled(not busy)
         self.cancel_btn.setEnabled(busy)
@@ -230,7 +293,7 @@ class ImageBrowser(QDialog):
             self.load_page(self._history[-1], self._history[:-1], self._filters)
 
     def prepare_images(self):
-        self.matches.clear()
+        self.clear_matches()
         self.status_label.setText("Preparing images from this folder filter...")
         self.details.setPlainText(
             "Preparation reads eligible saved files in the folder filter; text and preview-status "
@@ -245,7 +308,7 @@ class ImageBrowser(QDialog):
         if not items or self.worker is not None or not self.similar_btn.isEnabled():
             return
         row = items[0].data(0, Qt.ItemDataRole.UserRole)
-        self.matches.clear()
+        self.clear_matches()
         self.status_label.setText("Comparing saved visual features...")
         self.start_job("similarity", file_id=row["id"], root_id=self._filters["root_id"])
 
@@ -257,7 +320,8 @@ class ImageBrowser(QDialog):
     def on_progress(self, summary):
         if "classified" in summary:
             self.status_label.setText(
-                f"Local recognition: {summary['classified']} categorized, {summary['failed']} failed"
+                f"Local recognition: {summary['classified']} categorized, "
+                f"{summary.get('reused', 0)} current, {summary['failed']} failed"
             )
             return
         self.status_label.setText(
@@ -291,7 +355,7 @@ class ImageBrowser(QDialog):
         if self._operation == "similarity":
             self.show_matches(result)
             return
-        self.matches.clear()
+        self.clear_matches()
         self._rows = result["rows"]
         self._has_more = result["has_more"]
         self._after, self._history, self._filters = self._pending_page
@@ -316,7 +380,9 @@ class ImageBrowser(QDialog):
                     item.setIcon(0, QIcon(pixmap))
             self.tree.addTopLevelItem(item)
         self.status_label.setText(
-            f"{len(self._rows)} saved records on page {len(self._history) + 1}"
+            f"{len(self._rows)} files · Page {len(self._history) + 1}"
+            if self._rows
+            else "No files match these filters"
         )
         self.details.setPlainText("Select a record to see its saved path and any preview error.")
         if not self._rows and self.tabs.currentIndex() == 2:
@@ -324,30 +390,55 @@ class ImageBrowser(QDialog):
                 "No matching screenshots or clutter. Prepare previews, then choose Categorize locally."
             )
 
-    def show_selection(self):
+    def clear_matches(self):
         self.matches.clear()
+        self.matches.hide()
+
+    def show_selection(self):
+        self.clear_matches()
         items = self.tree.selectedItems()
         if not items:
+            self.preview.setText("Select a file to preview")
+            self.details.clear()
+            if self.worker is None:
+                self.set_busy(False)
             return
         row = items[0].data(0, Qt.ItemDataRole.UserRole)
+        pixmap = items[0].icon(0).pixmap(QSize(192, 144))
+        if pixmap.isNull():
+            message = "Video · metadata only" if row.get("media_kind") == "video" else "No preview"
+            self.preview.setText(message)
+        else:
+            self.preview.setPixmap(pixmap)
         suggested = row.get("suggested") if row["image_status"] == "ready" else None
         suggestion = f"\nSuggested name (select and copy): {suggested}" if suggested else ""
+        metadata = []
+        if row.get("media_kind"):
+            metadata.append(row["media_kind"].title())
+        if row.get("media_width") and row.get("media_height"):
+            metadata.append(f"{row['media_width']} × {row['media_height']}")
+        if row.get("duration_seconds") is not None:
+            metadata.append(f"{row['duration_seconds']:g} s")
+        if row.get("capture_date"):
+            metadata.append(row["capture_date"])
+        media_line = f"\n{' · '.join(metadata)}" if metadata else ""
         self.details.setPlainText(
             f"Path: {row['path']}\nRoot: {row['root']}\nSaved size: {row['size']} bytes\n"
-            f"Preview: {row['image_status']}\n{row['error'] or ''}{suggestion}"
+            f"Preview: {row['image_status']}{media_line}\n{row['error'] or ''}{suggestion}"
         )
         if self.worker is None:
             self.set_busy(False)
 
     def show_matches(self, result):
-        self.matches.clear()
+        self.clear_matches()
         for row in result["matches"]:
             item = QTreeWidgetItem([str(row["distance"]), row["path"], row["root"]])
-            item.setToolTip(1, f"RGB mean difference: {row['colour_delta']} / 255")
+            item.setToolTip(1, f"{row['path']}\nRGB mean difference: {row['colour_delta']} / 255")
             pixmap = QPixmap()
             if row["thumbnail"] and pixmap.loadFromData(row["thumbnail"], "PNG"):
                 item.setIcon(1, QIcon(pixmap))
             self.matches.addTopLevelItem(item)
+        self.matches.setVisible(bool(result["matches"]))
         self.status_label.setText(
             f"{result['matched']} possible matches across {result['examined']} compared records"
         )
@@ -358,12 +449,8 @@ class ImageBrowser(QDialog):
         )
         self.details.setPlainText(
             f"Selected image: {result['reference']['path']}\n{limit}"
-            "Possible matches are estimates, not proof of duplicates. Lower hash distance "
-            "means more similar edge patterns (maximum shown: 8 of 64 bits), with similar "
-            "average colour and aspect ratio. Flat images are excluded. Exact SHA-256 "
-            "duplicates are excluded here; use Find Exact Duplicates for those.\n"
-            "Results use saved features only. Rescan and prepare images to refresh missing "
-            "or changed files. Crops, rotations and colour edits can be missed."
+            "Lower scores indicate more similar edge patterns. Check the Duplicates tab "
+            "for exact matches. Results use saved features only."
         )
 
     def on_failed(self, message):
