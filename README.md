@@ -10,12 +10,13 @@ GPS extraction or model download is needed for the implemented workflow.
 ## Current handoff
 
 **Phases 1–4 are Done.** Phase 4 completion was approved on 2026-10-09.
-This is a source-run development application; a packaged installer is not included.
-Classification, semantic search, people/event grouping and file operations are
-product plans, not shipped features. The next phase needs explicit scope approval.
+Open the personal Windows edition from the **SIFT** desktop shortcut. It includes
+local photo categorization and suggested names. Video browsing uses saved metadata,
+such as duration and dimensions. Semantic search, people and event grouping, and
+file operations remain outside the personal edition.
 
-The latest recorded verification ran **55 unit tests successfully**, plus native
-Windows smoke checks and synthetic stress cases. The phase verifier recorded
+The Phase 4 verification ran 55 unit tests, plus native Windows smoke checks and
+synthetic stress cases. The phase verifier recorded
 **29 passed, 0 failed, 1 skipped**: this Windows account could not make its test
 folder unreadable. Real-phone-file behavior and large-library responsiveness
 remain outside that evidence. See the [verification review](docs/development/2026-10-09-phase4-final-review-01.md)
@@ -51,16 +52,16 @@ and the recorded real-file ARW sample remains unverified.
 
 ## Scan and review
 
-1. **Choose Folder**, then **Start Scan**. Each scan selects one root; saved roots
+1. **Choose folder**, then **Scan folder**. Each scan selects one root; saved roots
    accumulate in the library. Pause or cancel scanning without losing saved results.
-2. **Find Exact Duplicates (All Folders)** groups successful saved SHA-256
+2. **Duplicates** groups successful saved SHA-256
    fingerprints across all library folders. Empty files are counted separately.
-3. **Browse Library** displays saved paths, roots and previews in 60-record pages.
-   Choose a folder, literal path text or preview status, then **Apply filters**.
-4. **Prepare JPEG/PNG previews** reads eligible saved sources and stores previews.
+3. **Browse** displays saved paths, metadata and previews in 60-record pages.
+   Use the media filter to find videos and select a result to inspect its saved details.
+4. **Prepare previews** reads eligible JPEG/PNG sources and stores previews.
    Preparation follows the folder filter; path/status filters affect browsing only.
-   **Rebuild saved previews** bypasses successful preview reuse.
-5. Select a ready image and **Find possible visual matches for selected image**.
+   **Rebuild previews** bypasses successful preview reuse.
+5. Select a ready image and choose **Find similar images**.
    Matching covers all saved folders or the selected folder. It uses edge-hash
    distance, average colour and aspect ratio, with the best 100 candidates shown.
    Additional qualifying matches are explicitly reported as omitted.
@@ -73,12 +74,13 @@ may be missed. There are no file-changing actions in these views.
 
 ### Personal review and local recognition
 
-Use the **SIFT** desktop shortcut, or **Review Library** from the main window.
+Use the **SIFT** desktop shortcut, or **Review library** from the main window.
 When a scan finishes, Review opens with **Browse**, **Duplicates**, and
-**Screenshots & Clutter**. In Browse, **Prepare JPEG/PNG previews** creates the
+**Screenshots & Clutter**. In Browse, **Prepare previews** creates the
 inputs for recognition. **Categorize locally** uses ready previews for the
 chosen folder (or all saved folders). Results refresh automatically when it
-finishes; select an image and copy its suggested name from the
+finishes. Current labels are reused, so only previews that need recognition
+are sent to the model running on this PC. Select an image and copy its suggested name from the
 details. Suggestions never rename originals. Uncertain labels are marked,
 and possible clutter is a review cue, never a deletion decision.
 
