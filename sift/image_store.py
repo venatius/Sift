@@ -67,6 +67,9 @@ FEATURE_CURRENT = """
     v.version = ? AND v.input_size = f.size
     AND v.input_modified_ns = f.modified_ns AND v.input_sha256 = p.sha256
 """
+CATEGORY_JOIN = """LEFT JOIN image_categories c ON c.file_id = f.id
+    AND c.input_sha256 = p.sha256 AND c.preview_version = v.version
+    AND c.recognition_version = ?"""
 
 
 def source_rows(conn, root_id=None):
@@ -137,10 +140,12 @@ def roots(conn):
     return [dict(row) for row in conn.execute("SELECT id, path FROM roots ORDER BY path, id")]
 
 
-def browse(conn, root_id=None, text="", status="all", after=0, category="all"):
+def browse(conn, root_id=None, text="", status="all", after=0, category="all", kind="all"):
     """A bounded stable ID page; queries never inspect source files."""
     if status not in {"all", "ready", "failed", "pending", "unsupported"}:
         raise ValueError("Unknown image status filter")
+    if kind not in {"all", "image", "video", "audio", "other"}:
+        raise ValueError("Unknown media type filter")
     feature_join = (
         "LEFT JOIN image_features v ON v.file_id = f.id"
         if installed(conn)
@@ -152,9 +157,7 @@ def browse(conn, root_id=None, text="", status="all", after=0, category="all"):
     )
     has_categories = categories_installed(conn)
     category_join = (
-        "LEFT JOIN image_categories c ON c.file_id = f.id "
-        "AND c.input_sha256 = p.sha256 AND c.preview_version = v.version "
-        "AND c.recognition_version = ?"
+        CATEGORY_JOIN
         if has_categories
         else "LEFT JOIN (SELECT NULL AS category, NULL AS suggested, NULL AS uncertain) c ON 0"
     )
@@ -174,9 +177,22 @@ def browse(conn, root_id=None, text="", status="all", after=0, category="all"):
         + FEATURE_CURRENT
         + """
             AND v.status = 'ok' THEN v.thumbnail ELSE NULL END AS thumbnail,
-          v.error, c.category, c.suggested, c.uncertain
+          v.error, c.category, c.suggested, c.uncertain,
+          CASE WHEN m.media_kind IN ('image', 'video', 'audio') THEN m.media_kind
+               WHEN v.status = 'ok' AND """
+        + CURRENT
+        + " AND "
+        + FEATURE_CURRENT
+        + """ THEN 'image' ELSE 'other' END AS media_kind,
+          m.width AS media_width, m.height AS media_height,
+          m.duration_seconds, m.capture_date
         FROM files f JOIN roots r ON r.id = f.root_id
         LEFT JOIN fingerprints p ON p.file_id = f.id
+        LEFT JOIN media_metadata m ON m.id = (
+            SELECT mm.id FROM media_metadata mm
+            WHERE mm.file_id = f.id AND mm.status = 'ok' AND f.status = 'ok'
+              AND mm.input_size = f.size AND mm.input_modified_ns = f.modified_ns
+            ORDER BY mm.extracted_at DESC, mm.id DESC LIMIT 1)
         """
         + feature_join
         + " "
@@ -185,6 +201,7 @@ def browse(conn, root_id=None, text="", status="all", after=0, category="all"):
         WHERE f.id > ? AND (? IS NULL OR f.root_id = ?)
           AND instr(lower(f.path), lower(?)) > 0
         ) SELECT * FROM library WHERE (? = 'all' OR image_status = ?)
+        AND (? = 'all' OR media_kind = ?)
         AND (? = 'all' OR (image_status = 'ready' AND
            (category = ? OR (? = 'review' AND category IN ('Screenshots', 'Possible clutter')))))
         ORDER BY id LIMIT ?"""
@@ -196,6 +213,7 @@ def browse(conn, root_id=None, text="", status="all", after=0, category="all"):
             (
                 VERSION,
                 VERSION,
+                VERSION,
                 *((RECOGNITION_VERSION,) if has_categories else ()),
                 after,
                 root_id,
@@ -203,6 +221,8 @@ def browse(conn, root_id=None, text="", status="all", after=0, category="all"):
                 text,
                 status,
                 status,
+                kind,
+                kind,
                 category,
                 category,
                 category,
@@ -233,17 +253,25 @@ CATEGORY_SCHEMA = """CREATE TABLE IF NOT EXISTS image_categories (
 )"""
 
 
-def recognition_rows(conn, root_id):
+def recognition_rows(conn, root_id, reuse=False):
+    use_categories = reuse and categories_installed(conn)
+    cached_result = "c.file_id IS NOT NULL" if use_categories else "0"
     return conn.execute(
-        """SELECT f.id, f.path, p.sha256, v.thumbnail FROM files f
+        "SELECT f.id, f.path, p.sha256, "
+        + cached_result
+        + " AS cached, CASE WHEN "
+        + cached_result
+        + """ THEN NULL ELSE v.thumbnail END AS thumbnail FROM files f
         JOIN fingerprints p ON p.file_id = f.id
-        JOIN image_features v ON v.file_id = f.id WHERE """
+        JOIN image_features v ON v.file_id = f.id """
+        + (CATEGORY_JOIN if use_categories else "")
+        + " WHERE "
         + CURRENT
         + " AND "
         + FEATURE_CURRENT
         + """ AND v.status = 'ok' AND (? IS NULL OR f.root_id = ?)
         ORDER BY f.id""",
-        (VERSION, root_id, root_id),
+        (*((RECOGNITION_VERSION,) if use_categories else ()), VERSION, root_id, root_id),
     )
 
 

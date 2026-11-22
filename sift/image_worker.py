@@ -64,36 +64,43 @@ def prepare(db_path, root_id=None, force=False, cancel=lambda: False, progress=N
     return summary
 
 
-def recognize(db_path, root_id, cancel, progress):
+def recognize(db_path, root_id, cancel, progress, *, reuse=False):
+    image_analysis.checkpoint(cancel)
     conn = database.connect(db_path)
     rows = None
+    model = None
+    summary = {"classified": 0, "failed": 0}
+    if reuse:
+        summary["reused"] = 0
     try:
         if not image_store.installed(conn):
             raise ValueError("Prepare JPEG/PNG previews first.")
-        rows = image_store.recognition_rows(conn, root_id)
-        first = rows.fetchone()
-        if first is None:
+        rows = image_store.recognition_rows(conn, root_id, reuse=reuse)
+        row = rows.fetchone()
+        if row is None:
             raise ValueError("No ready previews in this folder. Prepare previews first.")
-        model = LocalRecognizer(Path(db_path).parent / "siglip2-base-patch16-224")
-        image_analysis.checkpoint(cancel)
-        if not image_store.categories_installed(conn):
-            image_store.add_table(conn, db_path, image_store.CATEGORY_SCHEMA)
-        classified = failed = 0
-        row = first
         while row is not None:
             image_analysis.checkpoint(cancel)
-            try:
-                result = model(row["thumbnail"], row["path"])
-            except (OSError, ValueError):
-                failed += 1
+            if row["cached"]:
+                summary["reused"] += 1
             else:
-                image_analysis.checkpoint(cancel)
-                image_store.save_category(conn, row, result)
-                classified += 1
-            if (classified + failed) % 10 == 0:
-                progress({"classified": classified, "failed": failed})
+                if model is None:
+                    model = LocalRecognizer(Path(db_path).parent / "siglip2-base-patch16-224")
+                    image_analysis.checkpoint(cancel)
+                    if not image_store.categories_installed(conn):
+                        image_store.add_table(conn, db_path, image_store.CATEGORY_SCHEMA)
+                try:
+                    result = model(row["thumbnail"], row["path"])
+                except (OSError, ValueError):
+                    summary["failed"] += 1
+                else:
+                    image_analysis.checkpoint(cancel)
+                    image_store.save_category(conn, row, result)
+                    summary["classified"] += 1
+            if sum(summary.values()) % 10 == 0:
+                progress(dict(summary))
             row = rows.fetchone()
-        return {"classified": classified, "failed": failed}
+        return summary
     finally:
         if rows is not None:
             rows.close()
@@ -128,9 +135,10 @@ class ImageWorker(QThread):
                     progress=self.progress.emit,
                 )
             elif self.operation == "recognize":
+                options = {"reuse": True, **self.options}
                 result = recognize(
                     self.db_path,
-                    **self.options,
+                    **options,
                     cancel=self._cancel.is_set,
                     progress=self.progress.emit,
                 )
