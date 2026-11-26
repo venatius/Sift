@@ -11,9 +11,9 @@ GPS extraction or model download is needed for the implemented workflow.
 
 **Phases 1–4 are Done.** Phase 4 completion was approved on 2026-10-09.
 Open the personal Windows edition from the **SIFT** desktop shortcut. It includes
-local photo categorization and suggested names. Video browsing uses saved metadata,
-such as duration and dimensions. Semantic search, people and event grouping, and
-file operations remain outside the personal edition.
+local photo categorization, category corrections, suggested names, and search by
+description. Video review includes metadata and short silent previews. People and
+event grouping and file operations remain outside the personal edition.
 
 The Phase 4 verification ran 55 unit tests, plus native Windows smoke checks and
 synthetic stress cases. The phase verifier recorded
@@ -56,8 +56,10 @@ and the recorded real-file ARW sample remains unverified.
    accumulate in the library. Pause or cancel scanning without losing saved results.
 2. **Duplicates** groups successful saved SHA-256
    fingerprints across all library folders. Empty files are counted separately.
-3. **Browse** displays saved paths, metadata and previews in 60-record pages.
+3. **Browse** opens a thumbnail gallery. Switch to **List** for a denser view.
    Use the media filter to find videos and select a result to inspect its saved details.
+   Pick a start time and choose **Play video preview** for up to five seconds of
+   silent playback. This needs FFmpeg with the seekable `fd` input protocol.
 4. **Prepare previews** reads eligible JPEG/PNG sources and stores previews.
    Preparation follows the folder filter; path/status filters affect browsing only.
    **Rebuild previews** bypasses successful preview reuse.
@@ -76,13 +78,20 @@ may be missed. There are no file-changing actions in these views.
 
 Use the **SIFT** desktop shortcut, or **Review library** from the main window.
 When a scan finishes, Review opens with **Browse**, **Duplicates**, and
-**Screenshots & Clutter**. In Browse, **Prepare previews** creates the
-inputs for recognition. **Categorize locally** uses ready previews for the
+**Screenshots & Clutter**. In Browse, **Analyze photos** prepares previews
+and categorizes them in one run. **Categorize locally** uses ready previews for the
 chosen folder (or all saved folders). Results refresh automatically when it
 finishes. Current labels are reused, so only previews that need recognition
 are sent to the model running on this PC. Select an image and copy its suggested name from the
 details. Suggestions never rename originals. Uncertain labels are marked,
 and possible clutter is a review cue, never a deletion decision.
+
+Select a prepared photo and use **Edit category** to save your choice. It stays
+in effect for the same file content across AI reruns. Choose **Use AI category**
+to clear it. **Search by description** ranks up to 20 prepared photos in the
+selected folder using the installed model. It searches saved previews locally
+and compares them again per query. Scores rank candidates, and even a top
+result may be unrelated. Search text and embeddings are kept in memory.
 
 The optional recognition engine uses [Google SigLIP2 Base 224](https://huggingface.co/google/siglip2-base-patch16-224),
 an Apache-2.0 checkpoint. Its weights are about 1.5 GB, in addition to the Python

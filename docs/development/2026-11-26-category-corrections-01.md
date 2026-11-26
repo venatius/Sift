@@ -1,0 +1,7 @@
+# Local category corrections — 2026-11-26
+
+Scope: the personal review upgrade. Sources: `AGENTS.md`, the SIFT migration and safety review skills, `sift/image_store.py`, the browser review flow, and the synthetic category regression. Parent agent authorizes this storage change. Git publication and phase changes were outside the task.
+
+The first correction backs up the current SQLite database with the established `image-features-*.bak` mechanism, then creates an optional table with an enforced file foreign key. The existing core schema version and AI results are preserved. A correction is tied to the file ID and current SHA-256. AI reruns can update automatic results independently, and clearing a correction restores the current automatic result. A writer validates the saved fingerprint and preview and can also require the exact digest from the displayed row. The transaction keeps the current-input check and write together. No operation touches original media or uses the network.
+
+`python -m unittest discover -s tests -p test_category_corrections.py -v` passed against synthetic fixtures under `test_data_auto`. The test confirms a first backup and idempotent repeated writes, automatic rerun, category filters, clearing the override, rejection after a content change, and original bytes and timestamp preservation. Scoped Ruff lint and format checks and `git diff --check` passed. The parent agent owns the integrated desktop workflow verification.
