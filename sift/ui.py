@@ -44,6 +44,7 @@ class MainWindow(QMainWindow):
         self.folder_label = QLabel("No folder selected")
         self.choose_btn = QPushButton("Choose &folder…")
         self.start_btn = QPushButton("&Scan folder")
+        self.start_btn.setProperty("primary", True)
         self.pause_btn = QPushButton("Pause")
         self.cancel_btn = QPushButton("Cancel")
         self.duplicates_btn = QPushButton("Find Exact Duplicates (All Folders)")
@@ -66,6 +67,7 @@ class MainWindow(QMainWindow):
         self.status_label.setWordWrap(True)
 
         title = QLabel("SIFT")
+        title.setObjectName("pageTitle")
         font = title.font()
         font.setPointSize(font.pointSize() + 12)
         font.setBold(True)

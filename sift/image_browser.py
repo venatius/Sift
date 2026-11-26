@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -10,10 +10,15 @@ from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
+    QListView,
+    QListWidget,
+    QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
+    QSpinBox,
     QSplitter,
     QStackedWidget,
     QTabBar,
@@ -23,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .image_store import REVIEW_CATEGORIES
 from .image_worker import ImageWorker
 
 
@@ -34,6 +40,12 @@ class ImageBrowser(QDialog):
         self._closing = False
         self._operation = None
         self._recognition_summary = None
+        self._analyze_after_preparing = False
+        self._reload_after_job = False
+        self._video_frames = ()
+        self._video_index = 0
+        self._video_timer = QTimer(self)
+        self._video_timer.timeout.connect(self.advance_video)
         self._after = 0
         self._history = []
         self._rows = []
@@ -66,6 +78,8 @@ class ImageBrowser(QDialog):
         self.search.setPlaceholderText("Search saved paths")
         self.search.setClearButtonEnabled(True)
         self.apply_btn = QPushButton("Apply")
+        self.photo_search_btn = QPushButton("Search by description…")
+        self.photo_search_btn.clicked.connect(self.search_photos)
         self.category_filter = QComboBox()
         self.category_filter.setAccessibleName("Image category")
         self.category_filter.addItem("All categories", "all")
@@ -85,7 +99,21 @@ class ImageBrowser(QDialog):
         self.recognize_btn.setToolTip("Categorize saved image previews in the selected folder")
         self.prepare_btn = QPushButton("Prepare previews")
         self.prepare_btn.setToolTip("Build JPEG and PNG previews from the selected folder")
+        self.analyze_btn = QPushButton("Analyze photos")
+        self.analyze_btn.setProperty("primary", True)
+        self.analyze_btn.setToolTip("Prepare previews and categorize them on this PC")
         self.similar_btn = QPushButton("Find similar images")
+        self.correct_btn = QPushButton("Edit category…")
+        self.correct_btn.clicked.connect(self.correct_category)
+        self.video_btn = QPushButton("Play video preview")
+        self.video_btn.clicked.connect(self.play_video)
+        self.video_btn.setEnabled(False)
+        self.video_start = QSpinBox()
+        self.video_start.setAccessibleName("Video preview start time")
+        self.video_start.setPrefix("Start at ")
+        self.video_start.setSuffix(" s")
+        self.video_start.hide()
+        self.video_btn.hide()
         self.force_check = QCheckBox("Rebuild previews")
         self.cancel_btn = QPushButton("Cancel job")
         self.previous_btn = QPushButton("Previous")
@@ -108,9 +136,26 @@ class ImageBrowser(QDialog):
         self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.setColumnWidth(4, 132)
         self.preview = QLabel("Select a file to preview")
+        self.preview.setObjectName("preview")
         self.preview.setAccessibleName("Selected file preview")
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview.setMinimumHeight(144)
+        self.gallery = QListWidget()
+        self.gallery.setAccessibleName("Media gallery")
+        self.gallery.setViewMode(QListView.ViewMode.IconMode)
+        self.gallery.setResizeMode(QListView.ResizeMode.Adjust)
+        self.gallery.setMovement(QListView.Movement.Static)
+        self.gallery.setIconSize(QSize(128, 96))
+        self.gallery.setGridSize(QSize(158, 140))
+        self.gallery.setWordWrap(True)
+        self.view_mode = QComboBox()
+        self.view_mode.setAccessibleName("Library layout")
+        self.view_mode.addItems(["Gallery", "List"])
+        self.library_views = QStackedWidget()
+        self.library_views.addWidget(self.gallery)
+        self.library_views.addWidget(self.tree)
+        self.view_mode.currentIndexChanged.connect(self.library_views.setCurrentIndex)
+        self.gallery.currentRowChanged.connect(self.select_gallery_row)
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
         self.details.setAccessibleName("Selected file details and job messages")
@@ -133,8 +178,9 @@ class ImageBrowser(QDialog):
         ):
             filters.addWidget(control)
         filters.addStretch()
+        filters.addWidget(self.view_mode)
         actions = QHBoxLayout()
-        for control in (self.prepare_btn, self.recognize_btn, self.force_check):
+        for control in (self.analyze_btn, self.prepare_btn, self.recognize_btn, self.force_check):
             actions.addWidget(control)
         actions.addStretch()
         pages = QHBoxLayout()
@@ -153,6 +199,7 @@ class ImageBrowser(QDialog):
         search_row = QHBoxLayout()
         search_row.addWidget(self.search, 1)
         search_row.addWidget(self.apply_btn)
+        search_row.addWidget(self.photo_search_btn)
         browse_layout.addLayout(search_row)
         browse_layout.addLayout(filters)
         browse_layout.addLayout(actions)
@@ -161,11 +208,14 @@ class ImageBrowser(QDialog):
         inspector_layout.setContentsMargins(8, 0, 0, 0)
         inspector_layout.addWidget(self.preview)
         inspector_layout.addWidget(self.similar_btn)
+        inspector_layout.addWidget(self.correct_btn)
+        inspector_layout.addWidget(self.video_btn)
+        inspector_layout.addWidget(self.video_start)
         inspector_layout.addWidget(self.details, 1)
         inspector_layout.addWidget(self.matches, 2)
         panes = QSplitter()
         panes.setChildrenCollapsible(False)
-        panes.addWidget(self.tree)
+        panes.addWidget(self.library_views)
         panes.addWidget(inspector)
         panes.setSizes([680, 360])
         panes.setStretchFactor(0, 2)
@@ -179,7 +229,11 @@ class ImageBrowser(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(8)
-        title = QLabel("Library review")
+        title = QLabel("Library")
+        title.setObjectName("pageTitle")
+        local_label = QLabel("ON THIS PC")
+        local_label.setObjectName("eyebrow")
+        layout.addWidget(local_label)
         font = title.font()
         font.setPointSize(font.pointSize() + 5)
         font.setBold(True)
@@ -196,6 +250,7 @@ class ImageBrowser(QDialog):
         self.apply_btn.clicked.connect(self.load_first_page)
         self.search.returnPressed.connect(self.load_first_page)
         self.prepare_btn.clicked.connect(self.prepare_images)
+        self.analyze_btn.clicked.connect(self.analyze_images)
         self.similar_btn.clicked.connect(self.find_similar)
         self.cancel_btn.clicked.connect(self.cancel_job)
         self.previous_btn.clicked.connect(self.previous_page)
@@ -205,6 +260,7 @@ class ImageBrowser(QDialog):
         self.root_filter.currentIndexChanged.connect(self.on_filter_edited)
         self.status_filter.currentIndexChanged.connect(self.on_filter_edited)
         self.search.textChanged.connect(self.on_filter_edited)
+        self.correct_btn.setEnabled(False)
 
     def filter_values(self):
         return {
@@ -218,6 +274,7 @@ class ImageBrowser(QDialog):
         }
 
     def switch_tab(self, index):
+        self._video_timer.stop()
         self.stack.setCurrentIndex(int(index == 1))
         self.category_filter.setVisible(index != 2)
         if index == 1:
@@ -240,7 +297,9 @@ class ImageBrowser(QDialog):
             self.status_filter,
             self.search,
             self.apply_btn,
+            self.photo_search_btn,
             self.prepare_btn,
+            self.analyze_btn,
             self.force_check,
             self.tabs,
             self.recognize_btn,
@@ -253,6 +312,17 @@ class ImageBrowser(QDialog):
         self.previous_btn.setEnabled(not busy and applied and bool(self._history))
         self.next_btn.setEnabled(not busy and applied and self._has_more)
         self.tree.setEnabled(not busy)
+        self.gallery.setEnabled(not busy)
+        selected = self.tree.selectedItems()
+        row = selected[0].data(0, Qt.ItemDataRole.UserRole) if selected else {}
+        self.video_btn.setEnabled(not busy and applied and row.get("media_kind") == "video")
+        self.video_start.setEnabled(self.video_btn.isEnabled())
+        self.correct_btn.setEnabled(
+            not busy
+            and applied
+            and bool(row.get("input_sha256"))
+            and row["image_status"] == "ready"
+        )
         self.similar_btn.setEnabled(
             not busy
             and applied
@@ -303,6 +373,54 @@ class ImageBrowser(QDialog):
             "prepare", root_id=self.root_filter.currentData(), force=self.force_check.isChecked()
         )
 
+    def analyze_images(self):
+        if self.worker is None:
+            self._analyze_after_preparing = True
+            self.prepare_images()
+
+    def correct_category(self):
+        if not self.correct_btn.isEnabled() or self.worker is not None:
+            return
+        row = self.tree.selectedItems()[0].data(0, Qt.ItemDataRole.UserRole)
+        choices = ["Use AI category", *REVIEW_CATEGORIES]
+        current = row.get("category") if row.get("category_manual") else choices[0]
+        category, accepted = QInputDialog.getItem(
+            self, "Edit category", "Category", choices, choices.index(current), False
+        )
+        if accepted:
+            self.start_job(
+                "correct",
+                file_id=row["id"],
+                category=None if category == choices[0] else category,
+                expected_sha256=row["input_sha256"],
+            )
+
+    def search_photos(self):
+        query, accepted = QInputDialog.getText(
+            self, "Search by description", "Describe the photo you want to find"
+        )
+        if accepted and query.strip():
+            self._pending_page = (0, [], self.filter_values())
+            self.status_label.setText("Searching prepared photos on this PC…")
+            self.start_job(
+                "photo_search", query=query.strip(), root_id=self.root_filter.currentData()
+            )
+
+    def play_video(self):
+        if self.video_btn.isEnabled() and self.worker is None:
+            row = self.tree.selectedItems()[0].data(0, Qt.ItemDataRole.UserRole)
+            self._video_timer.stop()
+            self.status_label.setText("Preparing a short video preview…")
+            self.start_job("video", row=row, start=self.video_start.value())
+
+    def advance_video(self):
+        if self._video_index >= len(self._video_frames):
+            self._video_timer.stop()
+            self._video_frames = ()
+            return
+        self.preview.setPixmap(QPixmap.fromImage(self._video_frames[self._video_index]))
+        self._video_index += 1
+
     def find_similar(self):
         items = self.tree.selectedItems()
         if not items or self.worker is not None or not self.similar_btn.isEnabled():
@@ -331,6 +449,23 @@ class ImageBrowser(QDialog):
 
     def on_result(self, result):
         if self._closing:
+            return
+        if self._operation == "correct":
+            self._reload_after_job = True
+            return
+        if self._operation == "video":
+            from .video_review import PREVIEW_FPS
+
+            self._video_frames = result
+            selected = self.tree.currentItem()
+            if selected is not None and result:
+                poster = QIcon(QPixmap.fromImage(result[0]))
+                selected.setIcon(0, poster)
+                self.gallery.item(self.tree.indexOfTopLevelItem(selected)).setIcon(poster)
+            self._video_index = 0
+            self.advance_video()
+            self._video_timer.start(round(1000 / PREVIEW_FPS))
+            self.status_label.setText("Playing a short silent preview")
             return
         if self._operation == "duplicates":
             groups, empty = result
@@ -365,6 +500,7 @@ class ImageBrowser(QDialog):
         for root in result["roots"]:
             self.root_filter.addItem(root["path"], root["id"])
         self.root_filter.setCurrentIndex(max(0, self.root_filter.findData(selected_root)))
+        self.gallery.clear()
         self.tree.clear()
         for row in self._rows:
             category = row.get("category") if row["image_status"] == "ready" else None
@@ -379,11 +515,23 @@ class ImageBrowser(QDialog):
                 if pixmap.loadFromData(row["thumbnail"], "PNG"):
                     item.setIcon(0, QIcon(pixmap))
             self.tree.addTopLevelItem(item)
+            tile = QListWidgetItem(item.icon(0), item.text(0))
+            if tile.icon().isNull():
+                kind = (row.get("media_kind") or "file").title()
+                tile.setText(f"{kind}\n{item.text(0)}")
+            tile.setToolTip(row["path"])
+            self.gallery.addItem(tile)
         self.status_label.setText(
             f"{len(self._rows)} files · Page {len(self._history) + 1}"
             if self._rows
             else "No files match these filters"
         )
+        if self._operation == "photo_search":
+            self.status_label.setText(
+                f"{len(self._rows)} ranked photo matches"
+                if self._rows
+                else "No prepared photos to search"
+            )
         self.details.setPlainText("Select a record to see its saved path and any preview error.")
         if not self._rows and self.tabs.currentIndex() == 2:
             self.details.setPlainText(
@@ -394,19 +542,35 @@ class ImageBrowser(QDialog):
         self.matches.clear()
         self.matches.hide()
 
+    def select_gallery_row(self, index):
+        self.tree.setCurrentItem(self.tree.topLevelItem(index) if index >= 0 else None)
+
     def show_selection(self):
+        self._video_timer.stop()
+        self._video_frames = ()
         self.clear_matches()
         items = self.tree.selectedItems()
+        was_blocked = self.gallery.blockSignals(True)
+        self.gallery.setCurrentRow(self.tree.indexOfTopLevelItem(items[0]) if items else -1)
+        self.gallery.blockSignals(was_blocked)
         if not items:
+            self.video_btn.hide()
+            self.video_start.hide()
             self.preview.setText("Select a file to preview")
             self.details.clear()
             if self.worker is None:
                 self.set_busy(False)
             return
         row = items[0].data(0, Qt.ItemDataRole.UserRole)
+        is_video = row.get("media_kind") == "video"
+        self.video_btn.setVisible(is_video)
+        self.video_start.setVisible(is_video)
+        if is_video:
+            self.video_start.setMaximum(max(0, int((row.get("duration_seconds") or 0) - 0.1)))
+            self.video_start.setValue(0)
         pixmap = items[0].icon(0).pixmap(QSize(192, 144))
         if pixmap.isNull():
-            message = "Video · metadata only" if row.get("media_kind") == "video" else "No preview"
+            message = "Use Play video preview" if row.get("media_kind") == "video" else "No preview"
             self.preview.setText(message)
         else:
             self.preview.setPixmap(pixmap)
@@ -421,6 +585,13 @@ class ImageBrowser(QDialog):
             metadata.append(f"{row['duration_seconds']:g} s")
         if row.get("capture_date"):
             metadata.append(row["capture_date"])
+        if row.get("category") and row["image_status"] == "ready":
+            category = row["category"]
+            if row.get("category_manual"):
+                category += " (your choice)"
+            elif row.get("uncertain"):
+                category += " (uncertain)"
+            metadata.append(category)
         media_line = f"\n{' · '.join(metadata)}" if metadata else ""
         self.details.setPlainText(
             f"Path: {row['path']}\nRoot: {row['root']}\nSaved size: {row['size']} bytes\n"
@@ -454,12 +625,14 @@ class ImageBrowser(QDialog):
         )
 
     def on_failed(self, message):
+        self._analyze_after_preparing = False
         self.status_label.setText("Image job failed")
         self.details.setPlainText(message)
         if self._operation == "duplicates":
             self.duplicate_report.setPlainText(f"Could not load exact duplicates:\n{message}")
 
     def on_cancelled(self):
+        self._analyze_after_preparing = False
         self.status_label.setText("Image job cancelled; completed previews are kept")
         if self._operation == "duplicates":
             self.duplicate_report.setPlainText(
@@ -473,6 +646,12 @@ class ImageBrowser(QDialog):
         self.set_busy(False)
         if self._closing:
             super().reject()
+        elif self._reload_after_job:
+            self._reload_after_job = False
+            self.load_first_page()
+        elif self._analyze_after_preparing:
+            self._analyze_after_preparing = False
+            self.recognize_images()
         elif self._recognition_summary is not None:
             summary = self._recognition_summary
             self._recognition_summary = None
@@ -480,6 +659,7 @@ class ImageBrowser(QDialog):
             self.on_progress(summary)
 
     def reject(self):
+        self._video_timer.stop()
         if self.worker is not None:
             self._closing = True
             self.cancel_job()
@@ -487,6 +667,7 @@ class ImageBrowser(QDialog):
             super().reject()
 
     def closeEvent(self, event):
+        self._video_timer.stop()
         if self.worker is not None:
             self._closing = True
             self.cancel_job()

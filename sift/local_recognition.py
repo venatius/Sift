@@ -114,3 +114,29 @@ class LocalRecognizer:
         with self.torch.inference_mode():
             scores = self.model(**inputs).logits_per_image.sigmoid()[0].tolist()
         return suggestion(scores, path)
+
+    def encode_description(self, description):
+        """Encode one bounded query once; keep its tensor only for this search."""
+        inputs = self.processor(
+            text=[description],
+            padding="max_length",
+            truncation=True,
+            max_length=64,
+            return_tensors="pt",
+        )
+        with self.torch.inference_mode():
+            features = self.model.get_text_features(**inputs)
+            return features / features.norm(p=2, dim=-1, keepdim=True).clamp_min(1e-12)
+
+    def description_score(self, thumbnail, description_features):
+        """Cosine similarity is a ranking signal, not a match probability."""
+        if not thumbnail or len(thumbnail) > 1024 * 1024:
+            raise ValueError("Saved preview is missing or too large")
+        with Image.open(io.BytesIO(thumbnail), formats=("PNG",)) as image:
+            if max(image.size) > 256 or getattr(image, "n_frames", 1) != 1:
+                raise ValueError("Saved preview exceeds the supported dimensions or frames")
+            inputs = self.processor(images=image.convert("RGB"), return_tensors="pt")
+        with self.torch.inference_mode():
+            features = self.model.get_image_features(**inputs)
+            features = features / features.norm(p=2, dim=-1, keepdim=True).clamp_min(1e-12)
+            return (features @ description_features.T)[0, 0].item()

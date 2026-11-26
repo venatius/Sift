@@ -5,9 +5,10 @@ from uuid import uuid4
 
 from . import database
 from .image_analysis import VERSION
-from .local_recognition import RECOGNITION_VERSION
+from .local_recognition import LABELS, RECOGNITION_VERSION
 
 PAGE_SIZE = 60
+REVIEW_CATEGORIES = tuple(dict.fromkeys(label[0] for label in LABELS))
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS image_features (
     file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
@@ -161,9 +162,15 @@ def browse(conn, root_id=None, text="", status="all", after=0, category="all", k
         if has_categories
         else "LEFT JOIN (SELECT NULL AS category, NULL AS suggested, NULL AS uncertain) c ON 0"
     )
+    correction_join = (
+        "LEFT JOIN image_category_corrections o ON o.file_id = f.id "
+        "AND o.input_sha256 = p.sha256 AND " + CURRENT
+        if _corrections_installed(conn)
+        else "LEFT JOIN (SELECT NULL AS category) o ON 0"
+    )
     query = (
         """WITH library AS (
-        SELECT f.id, f.path, r.path AS root, f.size,
+        SELECT f.id, f.path, r.path AS root, f.size, f.modified_ns,
           CASE WHEN """
         + CURRENT
         + " AND "
@@ -177,7 +184,10 @@ def browse(conn, root_id=None, text="", status="all", after=0, category="all", k
         + FEATURE_CURRENT
         + """
             AND v.status = 'ok' THEN v.thumbnail ELSE NULL END AS thumbnail,
-          v.error, c.category, c.suggested, c.uncertain,
+          v.error, p.sha256 AS input_sha256, COALESCE(o.category, c.category) AS category,
+          CASE WHEN o.category IS NULL OR o.category = c.category THEN c.suggested END AS suggested,
+          CASE WHEN o.category IS NULL THEN c.uncertain ELSE 0 END AS uncertain,
+          o.category IS NOT NULL AS category_manual,
           CASE WHEN m.media_kind IN ('image', 'video', 'audio') THEN m.media_kind
                WHEN v.status = 'ok' AND """
         + CURRENT
@@ -197,6 +207,8 @@ def browse(conn, root_id=None, text="", status="all", after=0, category="all", k
         + feature_join
         + " "
         + category_join
+        + " "
+        + correction_join
         + """
         WHERE f.id > ? AND (? IS NULL OR f.root_id = ?)
           AND instr(lower(f.path), lower(?)) > 0
@@ -251,6 +263,70 @@ CATEGORY_SCHEMA = """CREATE TABLE IF NOT EXISTS image_categories (
     suggested TEXT NOT NULL,
     uncertain INTEGER NOT NULL
 )"""
+
+
+CORRECTION_SCHEMA = """CREATE TABLE IF NOT EXISTS image_category_corrections (
+    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    input_sha256 TEXT NOT NULL,
+    category TEXT NOT NULL
+)"""
+
+
+def _corrections_installed(conn):
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='image_category_corrections'"
+        ).fetchone()
+        is not None
+    )
+
+
+def _category_input(conn, file_id, expected_sha256):
+    row = None
+    if installed(conn):
+        row = conn.execute(
+            """SELECT p.sha256 FROM files f
+            JOIN fingerprints p ON p.file_id = f.id
+            JOIN image_features v ON v.file_id = f.id
+            WHERE f.id = ? AND v.status = 'ok' AND """
+            + CURRENT
+            + " AND "
+            + FEATURE_CURRENT,
+            (file_id, VERSION),
+        ).fetchone()
+    if row is None or (expected_sha256 is not None and expected_sha256 != row[0]):
+        raise ValueError("This image changed or has no current preview. Refresh the library first.")
+    return row[0]
+
+
+def set_category(db_path, file_id, category, *, expected_sha256=None):
+    """Save a manual category for current image content, or clear it with None."""
+    if category is not None and category not in REVIEW_CATEGORIES:
+        raise ValueError("Unknown review category")
+    conn = database.connect(db_path)
+    try:
+        has_corrections = _corrections_installed(conn)
+        if category is not None and not has_corrections:
+            _category_input(conn, file_id, expected_sha256)
+            add_table(conn, db_path, CORRECTION_SCHEMA)
+            has_corrections = True
+        conn.execute("BEGIN IMMEDIATE")
+        digest = _category_input(conn, file_id, expected_sha256)
+        if category is not None:
+            conn.execute(
+                """INSERT INTO image_category_corrections(file_id, input_sha256, category)
+                VALUES (?, ?, ?) ON CONFLICT(file_id) DO UPDATE SET
+                input_sha256=excluded.input_sha256, category=excluded.category""",
+                (file_id, digest, category),
+            )
+        elif has_corrections:
+            conn.execute(
+                "DELETE FROM image_category_corrections WHERE file_id = ? AND input_sha256 = ?",
+                (file_id, digest),
+            )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def recognition_rows(conn, root_id, reuse=False):

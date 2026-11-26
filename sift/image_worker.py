@@ -142,6 +142,13 @@ class ImageWorker(QThread):
                     cancel=self._cancel.is_set,
                     progress=self.progress.emit,
                 )
+            elif self.operation == "correct":
+                image_store.set_category(self.db_path, **self.options)
+                result = None
+            elif self.operation == "video":
+                from .video_review import decode_preview
+
+                result = decode_preview(**self.options, cancel=self._cancel.is_set)
             else:
                 conn = database.connect_readonly(self.db_path)
                 conn.set_progress_handler(lambda: int(self._cancel.is_set()), 1000)
@@ -154,6 +161,19 @@ class ImageWorker(QThread):
                     )
                 elif self.operation == "duplicates":
                     result = database.get_exact_duplicate_groups(conn)
+                elif self.operation == "photo_search":
+                    from .photo_search import search
+
+                    result = {
+                        "rows": search(
+                            conn,
+                            model_dir=Path(self.db_path).parent / "siglip2-base-patch16-224",
+                            **self.options,
+                            cancel=self._cancel.is_set,
+                        ),
+                        "roots": image_store.roots(conn),
+                        "has_more": False,
+                    }
                 else:
                     raise ValueError("Unknown image operation")
             image_analysis.checkpoint(self._cancel.is_set)
